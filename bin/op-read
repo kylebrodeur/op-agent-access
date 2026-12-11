@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# op-read — resolve 1Password secrets for cloud agents via a service account.
+#
+# Contract:
+#   OP_SERVICE_ACCOUNT_TOKEN  raw ops_... token (injected by the orchestrator;
+#                             never written to disk, never logged)
+#   <NAME>_REF                env vars holding op:// item refs
+#
+# Usage:
+#   op-read MY_DB_PASSWORD_REF          # resolve by env-var name (preferred:
+#                                       #  the ref never appears in argv/logs)
+#   op-read --print op://vault/id/field  # direct ref (the REF is visible in
+#                                        argv, the secret value is not)
+#   op-read --check                      # validate token + op presence, exit
+#
+# Timeout: `op read` gets OP_READ_TIMEOUT seconds (default 30) before it is
+# killed — one attempt, no retries (retrying a secret read on failure risks
+# surfacing a stale value; a transient failure should be loud and visible).
+# stdout IS the secret (use --no-newline semantics; trailing newline stripped).
+# Diagnostics → stderr. Fail-closed: nonzero exit, secret never printed.
+set -euo pipefail
+
+die() { echo "op-read: $*" >&2; exit "${2:-1}"; }
+
+usage() {
+	echo "usage: op-read [--local | --check | --print] [<ENV_VAR_NAME> | op://vault/item/field]" >&2
+	echo "       --local: use the desktop app's signed-in account (macOS/Linux dev" >&2
+	echo "                hosts) instead of OP_SERVICE_ACCOUNT_TOKEN. Requires the" >&2
+	echo "                1Password desktop app integration enabled, or a prior" >&2
+	echo "                'op account add'; approvals are governed by the desktop" >&2
+	echo "                app's security settings." >&2
+}
+
+mode="read"
+local_mode=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--check) mode="check" ;;
+		--print) mode="print" ;;
+		--local) local_mode=1 ;;
+		-*) usage; exit 1 ;;
+		*) break ;;
+	esac
+	shift
+done
+
+# A positional argument (env-var name or literal ref) is required in read and
+# print modes; --check takes none. An empty-string arg counts as absent.
+if [ "$mode" != "check" ] && { [ $# -eq 0 ] || [ -z "${1:-}" ]; }; then usage; exit 1; fi
+
+# ── 1. op binary present? ────────────────────────────────────────────────────
+command -v op >/dev/null 2>&1 || die "op CLI not found in PATH — install with bin/install-op.sh first" 3
+
+# ── 2. token present + shape-valid (service-account mode only) ──────────────
+# The single most common breakage (seen in production, 2026-09):
+# the token pasted WITH its "OP_SERVICE_ACCOUNT_TOKEN=" assignment prefix or
+# embedded whitespace, producing op's cryptic "failed to DecodeSACredentials".
+# Catch that shape here and fail with a readable message.
+service_account_mode=1
+if [ "$local_mode" = "1" ]; then
+	# Local mode: op uses the desktop app's signed-in account (or a prior
+	# 'op account add'). No service-account token is required; approvals are
+	# whatever the app's security settings allow (e.g. biometric unlock).
+	service_account_mode=0
+else
+	service_account_mode=1
+fi
+if [ "$service_account_mode" = "1" ]; then
+token="${OP_SERVICE_ACCOUNT_TOKEN:-}"
+if [ -z "$token" ] && [ -n "${OP_SERVICE_ACCOUNT_TOKEN_CMD:-}" ]; then
+	# Optional escrow: a command that PRINTS the token (e.g. a secret-manager
+	# CLI), so the raw token never sits in plain-text env:
+	#   OP_SERVICE_ACCOUNT_TOKEN_CMD="gcloud secrets versions access latest --secret=OP_SERVICE_ACCOUNT_TOKEN"
+	token="$(eval "$OP_SERVICE_ACCOUNT_TOKEN_CMD" 2>/dev/null || true)"
+	token="${token%$'\n'}"
+fi
+[ -n "$token" ] || die "OP_SERVICE_ACCOUNT_TOKEN is not set (inject the raw ops_... token — no key= prefix, no whitespace; or set OP_SERVICE_ACCOUNT_TOKEN_CMD to a command that prints it)" 2
+
+if [[ "$token" == *"="* ]]; then
+	die "OP_SERVICE_ACCOUNT_TOKEN contains '=' — it looks like a pasted KEY=value line. Store ONLY the raw ops_... string." 2
+fi
+if [[ "$token" != ops_* ]]; then
+	die "OP_SERVICE_ACCOUNT_TOKEN does not start with ops_ — service-account tokens have the form ops_<version>/<type>/<uuid>" 2
+fi
+if [[ "$token" =~ [[:space:]] ]]; then
+	die "OP_SERVICE_ACCOUNT_TOKEN contains whitespace — store ONLY the raw ops_... string" 2
+fi
+export OP_SERVICE_ACCOUNT_TOKEN="$token"
+fi  # end service-account-only block
+
+[ "$mode" = "check" ] && {
+	version="$(op --version 2>/dev/null)" || die "op present but --version failed" 3
+	if [ "$service_account_mode" = "1" ]; then
+		echo "op-read: ok — op ${version}, token shape valid (${#token} chars)" >&2
+	else
+		echo "op-read: ok — op ${version}, local (desktop) account mode" >&2
+	fi
+	exit 0
+}
+
+# ── 3. resolve the ref ───────────────────────────────────────────────────────
+if [ "$mode" = "read" ]; then
+	# Preferred form: argument is an ENV-VAR NAME holding the ref, so the ref
+	# itself stays out of argv (argv can leak via /proc, shell history, ps).
+	[ "$#" -eq 1 ] || { usage; exit 1; }
+	name="$1"
+	if [[ ! "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+		die "argument is not a valid env-var name: $name (for a literal ref use --print)" 1
+	fi
+	ref="${!name:-}"
+	[ -n "$ref" ] || die "env var \$${name} is not set (expected it to hold an op:// ref)" 1
+else
+	[ "$#" -eq 1 ] || { usage; exit 1; }
+	ref="$1"
+fi
+
+# ── 4. ref validation (fail-closed; mirrors the proven worker pattern) ──────
+case "$ref" in
+	op://*) ;;
+	*) die "ref must start with op:// (got: ${ref:0:12}…)" 1 ;;
+esac
+[ "${#ref}" -le 512 ] || die "ref exceeds 512 chars — refusing" 1
+# Refs reach `op read` as ONE quoted argv element (no shell ever evaluates
+# them), so spaces in vault/item names are safe and common (1Password allows
+# them). Refuse only control characters and newlines, which could corrupt the
+# value or inject into downstream logs.
+if [[ "$ref" =~ [[:cntrl:]] ]]; then
+	die "ref contains a control character — refusing" 1
+fi
+
+# ── 5. resolve at call time; nothing persisted ──────────────────────────────
+# (In --local mode no token is exported — op uses the desktop app's account.)
+
+# Bounded read: timeout (default 30s, override with OP_READ_TIMEOUT), one
+# attempt, no retries — a failed secret read should be loud, not silently
+# retried into a possible stale value. Timeout exits 6 (distinct from op's
+# own failure codes and from op-read's validation codes 1/2/3).
+# Requires GNU coreutils `timeout`; without it (e.g. a macOS dev host) the
+# read runs unbounded — image targets built via install-op.sh always have it.
+timeout_secs="${OP_READ_TIMEOUT:-30}"
+case "$timeout_secs" in
+	''|*[!0-9]*) die "OP_READ_TIMEOUT must be a positive integer (got: $timeout_secs)" 1 ;;
+esac
+
+if command -v timeout >/dev/null 2>&1; then
+	set +e
+	timeout --kill-after=5s "$timeout_secs" op read --no-newline "$ref"
+	rc=$?
+	set -e
+	[ "$rc" = "124" ] && die "op-read: op read timed out after ${timeout_secs}s — set OP_READ_TIMEOUT to raise it, or check vault reachability" 6
+	exit "$rc"
+else
+	# No GNU timeout on the host: run op directly (unbounded on dev hosts).
+	exec op read --no-newline "$ref"
+fi

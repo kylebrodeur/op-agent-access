@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# A stand-in for the 1Password `op` command, for testing op-copies.sh without a 1Password account.
+# Items are JSON files under $FAKE_OP_STORE/<vault>/<id>.json. It hides CONCEALED values unless
+# --reveal is given, `item edit --tags` replaces the tags, and vault IDs are "id-" + folder name.
+set -eo pipefail
+S="${FAKE_OP_STORE:?set FAKE_OP_STORE}"
+[ -n "${FAKE_OP_ENV_LOG:-}" ] && echo "OP_BIOMETRIC_UNLOCK_ENABLED=${OP_BIOMETRIC_UNLOCK_ENABLED:-}" >> "$FAKE_OP_ENV_LOG"
+[ "${1:-}" = "--version" ] && { echo "2.99.0-fake"; exit 0; }
+[ "${1:-}" = "account" ] && [ "${2:-}" = "get" ] && { echo '{"id":"ACCTFAKE","domain":"example","url":null}'; exit 0; }
+[ "${1:-}" = "account" ] && [ "${2:-}" = "list" ] && { echo '[{"url":"example.1password.com","account_uuid":"ACCTFAKE"}]'; exit 0; }
+[ "${1:-}" = "whoami" ] && { echo "[ERROR] account is not signed in" >&2; exit 1; }
+if [ "${1:-}" = "vault" ] && [ "${2:-}" = "list" ]; then
+  [ -n "${FAKE_OP_VAULT_ERROR:-}" ] && { echo "[ERROR] $FAKE_OP_VAULT_ERROR" >&2; exit 1; }
+  out="[]"; for d in "$S"/*/; do n=$(basename "$d"); [ "$n" = "_archive" ] && continue
+    out=$(jq -c --arg n "$n" '. + [{id: $n, name: $n}]' <<<"$out"); done; echo "$out"; exit 0
+fi
+# vault get <name-or-id>: {id, name}; id = "id-" + name, matching item vault IDs.
+# (op only errors for vaults the account can't open; tests query valid names,
+# so no directory-existence check — that would break targets not yet in use.)
+[ "${1:-}" = "vault" ] && [ "${2:-}" = "get" ] && {
+  n="$3"
+  case "$n" in id-*) name="${n#id-}" ;; *) name="$n" ;; esac
+  jq -n --arg name "$name" '{id: ("id-" + $name), name: $name}'; exit 0; }
+[ "${1:-}" = "item" ] || { echo "fake-op: unsupported $*" >&2; exit 1; }
+sub="$2"; shift 2
+vault=""; tags=""; title=""; reveal=0; archive=0; stdin=0; help=0; settags=0; pos=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --vault) vault="$2"; shift 2 ;;
+    --tags) tags="$2"; settags=1; shift 2 ;;
+    --title) title="$2"; shift 2 ;;
+    --format) shift 2 ;;
+    --reveal) reveal=1; shift ;;
+    --archive) archive=1; shift ;;
+    --help) help=1; shift ;;
+    -) stdin=1; shift ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+# Real op accepts a vault ID or name for --vault: map "id-<folder>" <-> folder.
+resolve_vault() {
+  case "$1" in
+    id-*) local n="${1#id-}"; [ -d "$S/$n" ] && { echo "$n"; return 0; } || return 1 ;;
+    *) [ -n "$1" ] && [ -d "$S/$1" ] && { echo "$1"; return 0; } || return 1 ;;
+  esac
+}
+case "$sub" in
+  get)
+    [ "$help" -eq 1 ] && { echo "  --reveal   Don't conceal sensitive fields."; exit 0; }
+    v_dir="$(resolve_vault "$vault")" || { echo "fake-op: no such vault" >&2; exit 1; }
+    f="$S/$v_dir/${pos[0]}.json"; [ -f "$f" ] || { echo "fake-op: no such item" >&2; exit 1; }
+    if [ "$reveal" -eq 1 ]; then jq --arg v "$v_dir" '.vault.id = ("id-" + $v)' "$f"
+    else jq --arg v "$v_dir" '.vault.id = ("id-" + $v) | (.fields[]? | select(.type=="CONCEALED") | .value) = "<concealed>"' "$f"; fi ;;
+  list)
+    out="[]"
+    if [ -n "$vault" ]; then
+      v_dir="$(resolve_vault "$vault")" || { echo "fake-op: no such vault" >&2; exit 1; }
+      files=("$S/$v_dir"/*.json)
+    else
+      files=(); for d in "$S"/*/; do [ "$(basename "$d")" = "_archive" ] || files+=("$d"*.json); done
+    fi
+    for f in "${files[@]}"; do [ -f "$f" ] || continue
+      if [ -z "$tags" ] || jq -e --arg t "$tags" '(.tags // []) | index($t)' "$f" >/dev/null; then
+        out=$(jq -c --slurpfile i "$f" --arg f "$f" '. + [$i[0] | {id, title, tags, vault: {name: ($f | split("/") | .[-2])}}]' <<<"$out"); fi
+    done; echo "$out" ;;
+  create)
+    [ "$stdin" -eq 1 ] || { echo "fake-op: create needs -" >&2; exit 1; }
+    id="new$RANDOM$RANDOM$RANDOM"; mkdir -p "$S/$vault"
+    jq --arg id "$id" --arg t "$title" --arg tags "$tags" --arg v "$vault" \
+      '.id=$id | .title=$t | .tags=($tags|split(",")) | .vault={name:$v}' > "$S/$vault/$id.json"
+    jq '(.fields[]? | select(.type=="CONCEALED") | .value) = "<concealed>"' "$S/$vault/$id.json" ;;
+  edit)
+    v_dir="$(resolve_vault "$vault")" || exit 1
+    f="$S/$v_dir/${pos[0]}.json"; [ -f "$f" ] || exit 1
+    jq -e '[.fields[]? | select(.type=="UNKNOWN")] | length == 0' "$f" >/dev/null \
+      || { echo "[ERROR] has unsupported field type: ssoLogin" >&2; exit 1; }
+    [ "$settags" -eq 1 ] && { jq --arg tags "$tags" '.tags=($tags|split(","))' "$f" > "$f.t" && mv "$f.t" "$f"; }
+    [ -n "$title" ] && { jq --arg t "$title" '.title=$t' "$f" > "$f.t" && mv "$f.t" "$f"; }
+    for a in "${pos[@]:1}"; do
+      key="${a%%=*}"; val="${a#*=}"; sec="${key%%.*}"; lab="${key#*.}"; lab="${lab%%[*}"
+      jq --arg s "$sec" --arg l "$lab" --arg v "$val" \
+        'def hit: .label == $l and ((.section.label // "") == $s);
+         if any(.fields[]?; hit) then .fields |= map(if hit then .value = $v else . end)
+         else .fields += [{label:$l, type:"STRING", value:$v, section:{label:$s}}] end' "$f" > "$f.t" && mv "$f.t" "$f"
+    done ;;
+  delete)
+    v_dir="$(resolve_vault "$vault")" || exit 1
+    f="$S/$v_dir/${pos[0]}.json"; [ -f "$f" ] || exit 1
+    [ "$archive" -eq 1 ] || { echo "fake-op: test expects --archive" >&2; exit 1; }
+    mkdir -p "$S/_archive"; mv "$f" "$S/_archive/" ;;
+  *) echo "fake-op: unsupported item $sub" >&2; exit 1 ;;
+esac
