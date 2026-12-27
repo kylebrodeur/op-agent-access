@@ -3,6 +3,33 @@
 All notable changes to this project are documented in this file.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions are MAJOR.MINOR.PATCH.
 
+## [1.3.0] (2026-12-26)
+
+### Changed
+
+- **`resync` updates the copy in place (merge) instead of rebuilding it.**
+  A value-rotation sync now edits the copy's fields in one `op item edit`,
+  so the copy's **item ID survives** and every `op://<vault>/<item-id>/<field>`
+  ref pointing at the copy keeps working. Previously every resync archived the
+  old copy and minted a new item ID, silently breaking all item-ID refs (and
+  costing each consumer a manual ref rewrite).
+  - Merge refuses and falls back to the old rebuild path when the structural
+    shapes differ (the copy holds a field the primary no longer has, or the
+    primary has a field kind `op` cannot write): an intentional-rotation
+    divergence is possible there, so a human decides.
+  - OTP fields keep their existing behavior (excluded from merge and from
+    drift hash: the stored setup value only).
+- `synced_at` now records full precision (`date +%FT%T%z`) instead of
+  date-only, so two syncs in one day are distinguishable in audit.
+
+### Tests
+
+- fake-op `item edit` parses bare `<label>[<kind>]` assignments (no section)
+  and hits sectionless fields; the resync fixtures now assert the item ID is
+  kept, the rotated value lands, and the rebuild fallback fires for a copy
+  with an extra field the primary lacks.
+- Removed a pre-existing em dash from a doctor error message (prose gate).
+
 ## [1.2.0] (2026-12-11)
 
 ### Added

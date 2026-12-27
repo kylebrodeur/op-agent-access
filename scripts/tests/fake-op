@@ -16,7 +16,7 @@ if [ "${1:-}" = "vault" ] && [ "${2:-}" = "list" ]; then
 fi
 # vault get <name-or-id>: {id, name}; id = "id-" + name, matching item vault IDs.
 # (op only errors for vaults the account can't open; tests query valid names,
-# so no directory-existence check — that would break targets not yet in use.)
+# so no directory-existence check, that would break targets not yet in use.)
 [ "${1:-}" = "vault" ] && [ "${2:-}" = "get" ] && {
   n="$3"
   case "$n" in id-*) name="${n#id-}" ;; *) name="$n" ;; esac
@@ -77,11 +77,19 @@ case "$sub" in
     [ "$settags" -eq 1 ] && { jq --arg tags "$tags" '.tags=($tags|split(","))' "$f" > "$f.t" && mv "$f.t" "$f"; }
     [ -n "$title" ] && { jq --arg t "$title" '.title=$t' "$f" > "$f.t" && mv "$f.t" "$f"; }
     for a in "${pos[@]:1}"; do
-      key="${a%%=*}"; val="${a#*=}"; sec="${key%%.*}"; lab="${key#*.}"; lab="${lab%%[*}"
+      key="${a%%=*}"; val="${a#*=}"
+      case "$key" in
+        # bare "<label>[<kind>]": a field with no section. Real op edits or
+        # creates it sectionless (fake-op adds it as TEXT: this stand-in does
+        # not model kinds, only field label/value/section identity).
+        *.*[^]]*) sec="${key%%.*}"; lab="${key#*.}"; lab="${lab%%\[*}" ;;
+        *) sec=""; lab="${key%%\[*}" ;;
+      esac
       jq --arg s "$sec" --arg l "$lab" --arg v "$val" \
-        'def hit: .label == $l and ((.section.label // "") == $s);
+        'def hit: .label == $l and (if $s == "" then (.section == null or .section == {} or .section.label == null or .section.label == "") else ((.section.label // "") == $s) end);
          if any(.fields[]?; hit) then .fields |= map(if hit then .value = $v else . end)
-         else .fields += [{label:$l, type:"STRING", value:$v, section:{label:$s}}] end' "$f" > "$f.t" && mv "$f.t" "$f"
+         else .fields += [{label:$l, type:"STRING", value:(if $s == "" then $v else $v end), section:(if $s == "" then null else {label:$s} end)}] end
+         | .fields |= map(.section? //= null | select(true))' "$f" > "$f.t" && mv "$f.t" "$f"
     done ;;
   delete)
     v_dir="$(resolve_vault "$vault")" || exit 1

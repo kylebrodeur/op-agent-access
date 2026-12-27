@@ -9,11 +9,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$HERE/../op-copies.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/op-copies-test.XXXXXX")"; trap 'rm -rf "$TMP"' EXIT
 # Vault roles in these fixtures:
-#   team-core   — primaries live here (the shared team vault)
-#   agent-desk  — the consumer vault the script targets by default
-#   field-desk  — a second consumer vault, name with a space
-#   back-office — a third vault holding unmarked look-alikes
-#   personal    — for the promote scenario
+#   team-core  , primaries live here (the shared team vault)
+#   agent-desk , the consumer vault the script targets by default
+#   field-desk , a second consumer vault, name with a space
+#   back-office, a third vault holding unmarked look-alikes
+#   personal   , for the promote scenario
 mkdir -p "$TMP/bin" "$TMP/store/team-core" "$TMP/store/agent-desk" "$TMP/store/field desk" "$TMP/store/back-office" "$TMP/store/personal"
 cp "$HERE/fake-op" "$TMP/bin/op"; chmod +x "$TMP/bin/op"
 export PATH="$TMP/bin:$PATH" FAKE_OP_STORE="$TMP/store" FAKE_OP_ENV_LOG="$TMP/env.log"
@@ -25,7 +25,7 @@ fails=0; LOG="$TMP/all-output.log"; : > "$LOG"
 run() { "$SCRIPT" "$@" 2>&1 | tee -a "$LOG"; return "${PIPESTATUS[0]}"; }
 expect() { if eval "$2"; then echo "ok   - $1"; else echo "FAIL - $1"; fails=$((fails+1)); fi; }
 
-# prim-a: the all-singing primary — value fields incl. an OTP (stored setup only compares).
+# prim-a: the all-singing primary, value fields incl. an OTP (stored setup only compares).
 cat > "$TMP/store/team-core/prim-a.json" <<JSON
 {"id":"prim-a","title":"Billing portal","category":"LOGIN","tags":["ops"],"vault":{"name":"team-core"},
  "urls":[{"href":"https://billing.example.net/login"}],
@@ -57,9 +57,11 @@ out=$(run check); rc=$?;                          expect "a fresh OTP code is no
 jq '(.fields[]|select(.label=="password")|.value)="test-value-rotated-2"' "$TMP/store/team-core/prim-a.json" > "$TMP/p" && mv "$TMP/p" "$TMP/store/team-core/prim-a.json"
 out=$(run check); rc=$?;                          expect "a rotated password is DRIFT and exits 1" '[ $rc -ne 0 ] && [[ "$out" == *"DRIFT: Billing portal (copy)"* ]]'
 
-# ── resync: plan gate, replacement, archive ──
+# ── resync: plan gate, in-place merge keeps the item ID, rebuild fallback ──
 out=$(run resync --copy "$COPYA");                expect "resync without --yes changes nothing" '[[ "$out" == *"Nothing was changed"* ]] && [ -f "$TMP/store/agent-desk/$COPYA.json" ]'
-out=$(run resync --copy "$COPYA" --yes);          expect "resync makes a new matching copy and archives the old" '[[ "$out" == *"Re-synced"* ]] && [ -f "$TMP/store/_archive/$COPYA.json" ] && [ "$(ls "$TMP/store/agent-desk" | wc -l)" -eq 1 ]'
+out=$(run resync --copy "$COPYA" --yes);          expect "resync merges in place and keeps the item ID" '[[ "$out" == *"Re-synced in place"* ]] && [ -f "$TMP/store/agent-desk/$COPYA.json" ]'
+expect "the copy's values match the primary after merge" '[ "$(bash "$SCRIPT" check >/dev/null 2>&1; echo $?)" -eq 0 ]'
+expect "the rotated value reached the copy" 'jq -e --arg s "test-value-rotated-2" ".fields[]|select(.label==\"password\")|.value==\$s" "$TMP/store/agent-desk/$COPYA.json" >/dev/null'
 out=$(run check); rc=$?;                          expect "check is clean after resync" '[ $rc -eq 0 ]'
 out=$(run list);                                  expect "list shows the copy and its primary" '[[ "$out" == *"prim-a"* && "$out" == *"team-core"* ]]'
 
@@ -67,7 +69,23 @@ out=$(run list);                                  expect "list shows the copy an
 COPYA_NEW=$(ls "$TMP/store/agent-desk" | sed "s/.json//")
 mv "$TMP/store/team-core/prim-a.json" "$TMP/gone.json"
 out=$(run check); rc=$?;                          expect "a missing primary is reported" '[ $rc -ne 0 ] && [[ "$out" == *"PRIMARY MISSING"* ]]'
+rm -f "$TMP/store/agent-desk/"*.json && mv "$TMP/gone.json" "$TMP/store/team-core/prim-a.json"
+
+# ── resync falls back to rebuild when the copy holds a field the primary lacks ──
 rm -f "$TMP/store/agent-desk/"*.json
+jq '.id="prim-d" | .title="Divergent portal" | .tags=["ops"] | .vault={name:"team-core"} |
+    .fields=([.fields[] | select(.label=="username" or .label=="password")])' \
+  "$TMP/store/team-core/prim-a.json" > "$TMP/store/team-core/prim-d.json"
+out=$(run copy --primary prim-d --from team-core --yes) >/dev/null
+COPYD=$(ls "$TMP/store/agent-desk" | sed "s/.json//")
+# the copy grows an extra field behind the primary's back
+jq '.fields += [{"label":"legacy_pin","type":"STRING","value":"0007"}]' \
+  "$TMP/store/agent-desk/$COPYD.json" > "$TMP/c" && mv "$TMP/c" "$TMP/store/agent-desk/$COPYD.json"
+out=$(run resync --copy "$COPYD" --yes); rc=$?
+COPYD2=$(ls "$TMP/store/agent-desk" | sed "s/.json//")
+expect "resync with an extra field falls back to rebuild (new ID)" '[ $rc -eq 0 ] && [[ "$out" == *"Re-synced. New copy"* ]] && [ "$COPYD" != "$COPYD2" ]'
+expect "rebuild archived the stale copy" '[ -f "$TMP/store/_archive/$COPYD.json" ]'
+rm -f "$TMP/store/agent-desk/"*.json "$TMP/store/team-core/prim-d.json"
 
 # ── items op cannot fully see: UNKNOWN field, attached file ──
 cat > "$TMP/store/team-core/prim-b.json" <<JSON
@@ -147,7 +165,7 @@ expect "the newer item is now a copy of it, title kept" 'jq -e --arg p "$NEWP" "
 # ── find: step one when someone needs an item ──
 out=$(run find cert portal); rc=$?
 # After the resync above the only copy lives in "field desk", not the default
-# target — find says so, prints the vault-ID ref, and offers the copy command
+# target, find says so, prints the vault-ID ref, and offers the copy command
 # for the default target (agent-desk), which has none.
 expect "find gives the copy command for one that is missing" '[[ "$out" == *"Next: copy --primary prim-c --from \"team-core\" --to \"agent-desk\""* ]]'
 expect "find flags a copy in another vault as such" '[[ "$out" == *"field desk"*"this is a copy"* ]]'

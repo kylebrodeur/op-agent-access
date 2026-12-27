@@ -80,7 +80,7 @@ item_json() { # <item> <vault>
 # Title, tags and Sync fields only. Safe to print.
 item_meta() { # <item> <vault> -> title <TAB> primary_id <TAB> primary_vault <TAB> synced_at <TAB> tags
   op item get "$1" --vault "$2" --format json | jq -r --arg s "$SYNC_SECTION" '
-    def sync(l): ([.fields[]? | select((.section.label // "") == $s and .label == l) | .value] | first) // "";
+    def sync(l): ([.fields[]? | select(((.section // {}) | .label // "") == $s and .label == l) | .value] | first) // "";
     [.title, sync("primary_id"), sync("primary_vault"), sync("synced_at"), ((.tags // []) | join(","))] | @tsv'
 }
 
@@ -174,7 +174,7 @@ cmd_doctor() {
   if err=$(op vault list --format json 2>&1 >/dev/null); then
     echo "signed in: yes"
   else
-    die "op cannot list vaults. op said: ${err:-nothing}. Unlock the 1Password app (or check the service-account token); restricted sandboxes may block op's access to the desktop app entirely — run outside the sandbox."
+    die "op cannot list vaults. op said: ${err:-nothing}. Unlock the 1Password app (or check the service-account token); restricted sandboxes may block op's access to the desktop app entirely, so run outside the sandbox."
   fi
   detect_reveal
   if [ -n "$REVEAL" ]; then echo "reveal flag: used"; else echo "reveal flag: not needed by this op version"; fi
@@ -327,6 +327,63 @@ make_copy() { # <primary id> <source vault> <destination vault> [<title>]
   printf '%s\n' "$copy"
 }
 
+# Classifies an item field into the assignment kind op item edit understands.
+# OTP fields are skipped by callers: their stored value is a setup secret that
+# never changes, and .totp (the live code) must never be copied.
+field_assign() { # <field json object> -> "<section>.<label>[<kind>]=<value>" on stdout, empty if unsupported
+  jq -r --arg s "$SYNC_SECTION" '
+    def sec: (.section // {}) | (.label // "");
+    def kind_of: {"STRING": "text", "CONCEALED": "password", "EMAIL": "email",
+      "URL": "url", "DATE": "date", "MENU": "menu", "MONTH_YEAR": "monthYear"} as $m
+      | $m[.type] // empty;
+    select(sec != $s)
+    | select(.type != "OTP")
+    | select((.label // "") != "")
+    | select(.value != null)
+    | select(.value != "")
+    | (if sec != "" then (sec + ".") else "" end)
+      + (.label | gsub("\\."; "_")) + "[" + kind_of + "]=" + .value' <<<"$1"
+}
+
+# Updates an existing copy in place so every non-Sync field matches the primary.
+# The copy's item ID survives, so every op://<vault>/<item-id>/<field> ref
+# pointing at the copy keeps working (a rebuild would break all of them).
+# Prints nothing; returns 0 when merged, 1 when merge cannot mirror the
+# primary faithfully (caller falls back to make_copy + archive).
+merge_copy() { # <copy id> <copy vault> <primary id> <primary vault>
+  local copy="$1" vault="$2" primary="$3" src="$4" assignments=() a f
+  local primary_fields copy_fields
+  primary_fields=$(item_json "$primary" "$src")
+  copy_fields=$(item_json "$copy" "$vault")
+  # Every primary field must be assignable: a type we cannot write out (OTP is
+  # skipped by design; anything of an unmapped kind or UNKNOWN makes the merge
+  # unfaithful), so the caller rebuilds instead.
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    a=$(field_assign "$f")
+    if [ -z "$a" ] && [ "$(printf '%s' "$f" | jq -r '.type')" != "OTP" ]; then
+      return 1
+    fi
+    [ -n "$a" ] && assignments+=("$a")
+  done < <(jq -c '.fields[]? | select((.section // {}) | (.label // "") != $s)' --arg s "$SYNC_SECTION" <<<"$primary_fields")
+  # Also refuse when the copy has fields the primary lacks: removing fields is
+  # a structural change (possible intentional rotation divergence), not a sync.
+  local extra
+  extra=$(jq -r -n --arg s "$SYNC_SECTION" \
+    --argjson p "$primary_fields" --argjson c "$copy_fields" '
+      def labels(o): [o.fields[]?
+        | select((.section // {}) | (.label // "") != $s)
+        | select((.type // "") != "OTP" and (.type // "") != "UNKNOWN")
+        | select((.label // "") != "") | .label] | unique;
+      (labels($c) - labels($p))[]' )
+  [ -z "$extra" ] || return 1
+  # op item edit applies all assignments in a single invocation.
+  if [ "${#assignments[@]}" -gt 0 ]; then
+    op item edit "$copy" --vault "$vault" "${assignments[@]}" >/dev/null || return 1
+  fi
+  write_sync "$copy" "$vault" "$primary" "$src"
+}
+
 vault_id_of() { # <vault name-or-id> → canonical vault ID (IDs survive renames; names don't)
   op vault get "$1" --format json 2>/dev/null | jq -r '.id // empty'
 }
@@ -340,7 +397,7 @@ write_sync() { # <copy id> <copy vault> <primary id> <primary vault>
   op item edit "$1" --vault "$2" \
     "$SYNC_SECTION.primary_id[text]=$3" \
     "$SYNC_SECTION.primary_vault[text]=$primary_vault_id" \
-    "$SYNC_SECTION.synced_at[text]=$(date +%F)" >/dev/null
+    "$SYNC_SECTION.synced_at[text]=$(date +%FT%T%z)" >/dev/null
 }
 
 tag_primary() { # <primary id> <source vault>
@@ -419,20 +476,29 @@ cmd_resync() {
   [ -n "$primary" ] && [ -n "$src" ] || die "$title has no primary_id or primary_vault, so it cannot be re-synced"
   op item get "$primary" --vault "$src" --format json >/dev/null 2>&1 || die "the primary $primary is not in $src"
 
-  echo "Archive: $title ($copy) in $vault"
-  echo "Re-make it from: $primary in $src. The copy gets a new item ID."
-  echo "It keeps the title \"$title\". Anything that reads it by item ID must be updated."
+  echo "Primary: $primary in $src. The copy $title ($copy) will be updated in place."
+  echo "Its item ID is kept, so op:// refs pointing at it keep working."
   if [ "$yes" -ne 1 ]; then echo "Nothing was changed. Add --yes to re-sync."; return 0; fi
 
-  local fresh
-  fresh=$(make_copy "$primary" "$src" "$vault" "$title")
-  if check_one "$fresh" "$vault" >/dev/null; then
-    op item delete "$copy" --vault "$vault" --archive >/dev/null
-    echo "Re-synced. New copy $fresh matches the primary; old copy $copy was archived."
-    echo "Still by hand: paste the primary's private link into the new copy as primary_link."
+  if merge_copy "$copy" "$vault" "$primary" "$src"; then
+    echo "Re-synced in place: $copy matches the primary and keeps its item ID."
   else
-    op item delete "$fresh" --vault "$vault" --archive >/dev/null
-    die "the new copy did not match the primary, so it was archived. The old copy $copy was left as it was."
+    # Structurally incompatible (a field the primary removed, or a kind op
+    # cannot write): fall back to the rebuild path, at the cost of the ID.
+    echo "In-place merge is not possible for this pair; rebuilding the copy."
+    echo "Archive: $title ($copy) in $vault"
+    echo "Re-make it from: $primary in $src. The copy gets a new item ID."
+    echo "It keeps the title \"$title\". Anything that reads it by item ID must be updated."
+    local fresh
+    fresh=$(make_copy "$primary" "$src" "$vault" "$title")
+    if check_one "$fresh" "$vault" >/dev/null; then
+      op item delete "$copy" --vault "$vault" --archive >/dev/null
+      echo "Re-synced. New copy $fresh matches the primary; old copy $copy was archived."
+      echo "Still by hand: paste the primary's private link into the new copy as primary_link."
+    else
+      op item delete "$fresh" --vault "$vault" --archive >/dev/null
+      die "the new copy did not match the primary, so it was archived. The old copy $copy was left as it was."
+    fi
   fi
 }
 
