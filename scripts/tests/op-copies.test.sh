@@ -43,7 +43,8 @@ expect "every op call carries the unlock env" '[ -s "$TMP/env.log" ] && ! grep -
 out=$(run copy --primary prim-a --from team-core); expect "copy without --yes changes nothing" '[[ "$out" == *"Nothing was changed"* ]] && [ -z "$(ls "$TMP/store/agent-desk")" ]'
 out=$(run copy --primary prim-a --from team-core --yes); expect "copy with --yes makes a matching copy" '[[ "$out" == *"matches the primary"* ]]'
 COPYA=$(ls "$TMP/store/agent-desk" | sed "s/.json//")
-expect "copy gets the (copy) title suffix and tag" 'jq -e ".title==\"Billing portal (copy)\" and (.tags|index(\"copy\"))" "$TMP/store/agent-desk/$COPYA.json" >/dev/null'
+expect "copy keeps the primary's title (no suffix) and gets the tag" 'jq -e ".title==\"Billing portal\" and (.tags|index(\"copy\"))" "$TMP/store/agent-desk/$COPYA.json" >/dev/null'
+expect "the copy title carries no (copy) suffix" 'jq -e ".title | contains(\"(copy)\") | not" "$TMP/store/agent-desk/$COPYA.json" >/dev/null'
 expect "copy holds the real value, not a placeholder" 'jq -e --arg s "$SECRET" ".fields[]|select(.label==\"password\")|.value==\$s" "$TMP/store/agent-desk/$COPYA.json" >/dev/null'
 expect "copy records primary_id, primary_vault, synced_at" 'jq -e "[.fields[]|select(.section.label==\"Sync\")|.label]|(index(\"primary_id\") and index(\"primary_vault\") and index(\"synced_at\"))" "$TMP/store/agent-desk/$COPYA.json" >/dev/null'
 expect "primary keeps its tag and gains has-copies" 'jq -e ".tags|(index(\"ops\") and index(\"has-copies\"))" "$TMP/store/team-core/prim-a.json" >/dev/null'
@@ -51,11 +52,11 @@ out=$(run copy --primary prim-a --from team-core --yes); expect "second copy of 
 out=$(run copy --primary "$COPYA" --from agent-desk --to team-core --yes); expect "copying a copy is refused" '[[ "$out" == *"itself a copy"* ]]'
 
 # ── check: sync + drift + OTP handling ──
-out=$(run check); rc=$?;                          expect "check reports in sync and exits 0" '[ $rc -eq 0 ] && [[ "$out" == *"in sync: Billing portal (copy)"* ]]'
+out=$(run check); rc=$?;                          expect "check reports in sync and exits 0" '[ $rc -eq 0 ] && [[ "$out" == *"in sync: Billing portal"* ]]'
 jq '(.fields[]|select(.label=="one-time password")|.totp)="999888"' "$TMP/store/team-core/prim-a.json" > "$TMP/p" && mv "$TMP/p" "$TMP/store/team-core/prim-a.json"
 out=$(run check); rc=$?;                          expect "a fresh OTP code is not drift" '[ $rc -eq 0 ]'
 jq '(.fields[]|select(.label=="password")|.value)="test-value-rotated-2"' "$TMP/store/team-core/prim-a.json" > "$TMP/p" && mv "$TMP/p" "$TMP/store/team-core/prim-a.json"
-out=$(run check); rc=$?;                          expect "a rotated password is DRIFT and exits 1" '[ $rc -ne 0 ] && [[ "$out" == *"DRIFT: Billing portal (copy)"* ]]'
+out=$(run check); rc=$?;                          expect "a rotated password is DRIFT and exits 1" '[ $rc -ne 0 ] && [[ "$out" == *"DRIFT: Billing portal"* ]]'
 
 # ── resync: plan gate, in-place merge keeps the item ID, rebuild fallback ──
 out=$(run resync --copy "$COPYA");                expect "resync without --yes changes nothing" '[[ "$out" == *"Nothing was changed"* ]] && [ -f "$TMP/store/agent-desk/$COPYA.json" ]'
@@ -116,12 +117,12 @@ out=$(run mark --copy dup-c --primary prim-c --from team-core --yes); rc=$?; exp
 rm -f "$TMP/store/agent-desk/dup-c.json"
 
 # ── second consumer vault with a space in its name; resync keeps titles ──
-jq '.id="dup-c2" | .title="Cert portal" | .category="LOGIN" | .tags=[] | .vault={name:"field desk"} | .fields=(.fields|map(select(.type!="UNKNOWN")))' \
+jq '.id="dup-c2" | .title="Cert portal (copy)" | .category="LOGIN" | .tags=[] | .vault={name:"field desk"} | .fields=(.fields|map(select(.type!="UNKNOWN")))' \
   "$TMP/store/team-core/prim-c.json" > "$TMP/store/field desk/dup-c2.json"
 out=$(run mark --copy dup-c2 --primary prim-c --from team-core --vault "field desk" --keep-title --yes); rc=$?
 
 
-expect "mark --keep-title keeps the title and records lineage" '[ $rc -eq 0 ] && jq -e "(.title==\"Cert portal\") and (.tags|index(\"copy\")) and ([.fields[]|select(.section.label==\"Sync\")|.label]|index(\"primary_id\"))" "$TMP/store/field desk/dup-c2.json" >/dev/null'
+expect "mark --keep-title strips the app suffix and records lineage" '[ $rc -eq 0 ] && jq -e "(.title==\"Cert portal\") and (.tags|index(\"copy\")) and ([.fields[]|select(.section.label==\"Sync\")|.label]|index(\"primary_id\"))" "$TMP/store/field desk/dup-c2.json" >/dev/null'
 out=$(run list --all);                            expect "list --all shows copies in every vault" '[[ "$out" == *"dup-b"*"agent-desk"* && "$out" == *"dup-c2"*"field desk"* ]]'
 out=$(run list);                                  expect "list without --all stays in the default vault" '[[ "$out" == *"dup-b"* && "$out" != *"dup-c2"* ]]'
 out=$(run check --all); rc=$?;                    expect "check --all checks every vault" '[ $rc -eq 0 ] && [[ "$out" == *"checked 2 copies in every vault"* ]]'
@@ -182,6 +183,11 @@ expect "doctor surfaces op's own error" '[ $rc -ne 0 ] && [[ "$out" == *"couldn"
 # ── hygiene ──
 expect "no secret value appears in any output" '! grep -q -e "$SECRET" -e "test-value-rotated-2" -e "WALLETWALLET" -e "test-value-mismatch-3" -e "test-value-mismatch-4" -e "test-value-old-5" -e "test-value-new-6" "$LOG"'
 echo; if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
+
+# ── copy titles carry no " (copy)" suffix (the app adds it on Duplicate; keep-title strips it) ──
+# Covered above by the suffixless make fixture and below by dup-c2: an
+# app-styled duplicate named "Cert portal (copy)" marked with --keep-title
+# must end up titled "Cert portal".
 
 # ── identity: mode + scope are distinguishable (desktop / SA) ──
 out=$(run identity);              expect "desktop identity says desktop" '[[ "$out" == *"identity: desktop user"* ]]'

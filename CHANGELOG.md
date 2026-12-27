@@ -3,6 +3,22 @@
 All notable changes to this project are documented in this file.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions are MAJOR.MINOR.PATCH.
 
+## [1.5.0] (2026-12-27)
+
+### Changed
+
+- **Copies keep the primary's title: no " (copy)" suffix.**
+  - `copy`/`resync` title the copy exactly like the primary (lineage lives
+    in the copy tag + Sync section; refs are by item ID, so a same-title
+    item is unambiguous).
+  - `mark` now strips a trailing " (copy)" (and `--keep-title` strips it
+    too), covering the suffix 1Password's app adds automatically on
+    Duplicate - the suffix never survives a scripted workflow.
+  - `scan` already grouped by title ignoring the suffix, so doubled-up
+    titles from older tooling still cluster correctly.
+- Fixture set extended: suffixless copy title, keep-title strip, plus the
+  existing keep-the-ID assertions.
+
 ## [1.4.1] (2026-12-26)
 
 ### Fixed

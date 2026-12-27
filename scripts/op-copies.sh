@@ -84,6 +84,14 @@ item_meta() { # <item> <vault> -> title <TAB> primary_id <TAB> primary_vault <TA
     [.title, sync("primary_id"), sync("primary_vault"), sync("synced_at"), ((.tags // []) | join(","))] | @tsv'
 }
 
+# Copies keep the primary's title: the trailing " (copy)" that 1Password's
+# app adds on Duplicate (and that earlier versions of this script appended)
+# is stripped everywhere a copy title is derived. Lineage lives in the copy
+# tag and the Sync section, not the title.
+strip_copy_suffix() { # <title> -> title without a trailing " (copy)" (repeatable: "x (copy) (copy)" -> "x")
+  printf '%s' "$1" | sed -e 's/ *([Cc][Oo][Pp][Yy])$//' -e 's/ *([Cc][Oo][Pp][Yy])$//'
+}
+
 # A hash of what must match between a primary and its copy: the website addresses, every field
 # that has a value (except the Sync section), and the names of attached files. The one-time code
 # changes every 30 seconds, so this reads the stored setup value (.value) and never the current
@@ -324,7 +332,11 @@ EOF
 make_copy() { # <primary id> <source vault> <destination vault> [<title>]
   local primary="$1" src="$2" dst="$3" title="${4:-}" copy
   if [ -z "$title" ]; then
-    title="$(op item get "$primary" --vault "$src" --format json | jq -r '.title') (copy)"
+    # The copy keeps the primary's title: no " (copy)" suffix. Lineage lives
+    # in the copy tag and the Sync section, and refs are by item ID, so a
+    # same-title item is unambiguous. (The 1Password app still adds "(copy)"
+    # itself when a human duplicates; that stays, and mark handles it.)
+    title=$(strip_copy_suffix "$(op item get "$primary" --vault "$src" --format json | jq -r '.title')")
   fi
   copy=$(item_json "$primary" "$src" \
     | op item create --vault "$dst" --title "$title" --tags "$COPY_TAG" --format json - \
@@ -444,7 +456,7 @@ cmd_copy() {
   [ "$hidden" = "0" ] || die "$title has $hidden field(s) op cannot read (type UNKNOWN), which a command-line copy drops. Duplicate it in the app, then run mark."
 
   echo "Primary: $title ($primary) in $src"
-  echo "Copy:    $title (copy) in $dst, tagged $COPY_TAG, with a $SYNC_SECTION section"
+  echo "Copy:    same title, in $dst, tagged $COPY_TAG, with a $SYNC_SECTION section"
   echo "Primary gets the tag $PRIMARY_TAG; its other tags are kept"
   echo "WARNING: op does not show passkeys or attached files, so this script cannot see them."
   echo "         If this item has either in the app, stop: duplicate it in the app, then run mark."
@@ -667,8 +679,16 @@ cmd_mark() {
   newtags=$(printf '%s\n' "$ctags" | jq -R -r --arg c "$COPY_TAG" --arg p "$PRIMARY_TAG" \
     '(split(",") | map(select(. != "" and . != $p)) + [$c]) | unique | join(",")')
 
-  local newtitle="$ptitle (copy)"
-  [ "$keep" -eq 0 ] || newtitle="$ctitle"
+  # Default: the copy is titled like the primary, without the " (copy)"
+  # suffix 1Password's app adds on Duplicate (and that older versions of
+  # this script appended). --keep-title keeps the duplicate's own title,
+  # also stripped of the suffix.
+  local newtitle
+  if [ "$keep" -eq 0 ]; then
+    newtitle=$(strip_copy_suffix "$ptitle")
+  else
+    newtitle=$(strip_copy_suffix "$ctitle")
+  fi
   echo "Copy:    $ctitle ($copy) in $vault becomes \"$newtitle\", tags: $newtags, with a $SYNC_SECTION section"
   echo "Primary: $ptitle ($primary) in $src gets the tag $PRIMARY_TAG; its other tags are kept"
   if [ "$yes" -ne 1 ]; then echo "Nothing was changed. Add --yes to mark it."; return 0; fi
