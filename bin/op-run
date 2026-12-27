@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# op-run, run any command under 1Password service-account mode: zero
+# authorization prompts, no session lifetime, no shell-wide env leak.
+#
+# Contract:
+#   OP_SERVICE_ACCOUNT_TOKEN  raw ops_... token in the environment, OR
+#   OP_SERVICE_ACCOUNT_TOKEN_CMD  a command that prints the token (same
+#                             precedence as op-read: set token wins), OR
+#   --profile <name>          read the token from a profile file (below)
+#   OP_RUN_ENVFILE            optional: an `op://`-reference env file fed
+#                             to `op run --env-file` before the command
+#
+# Usage:
+#   op-run <command> [args...]              # token from the env or *_CMD
+#   op-run --envfile <file> <cmd>...        # resolve refs in <file>, then run
+#   op-run --profile <name> [--envfile f] <cmd>...
+#   op-run --check [--profile <name>]
+#
+# Profiles: a named profile is a mode-0600 file `op-run` looks up in
+#   $OP_RUN_PROFILE_DIR (default: ~/.config/op-run/profiles.d)
+# named `<name>.env`, holding an assignment line
+#   OP_SERVICE_ACCOUNT_TOKEN=ops_...
+# (optionally OP_SERVICE_ACCOUNT_TOKEN_CMD=... instead). Profiles let one
+# host keep several audited identities (per workspace, per team, per
+# expiry) and pick one per command line, without leaking any of them into
+# the calling shell. The token file the profile names is also where a
+# one-time create output should be written (never to a terminal).
+#
+# Why a wrapper at all: sourcing a token file with `set -a` inside a
+# long-lived shell session exports OP_SERVICE_ACCOUNT_TOKEN to every later
+# command in that session (seen live, 2026-12-26): a leak. This wrapper
+# scopes the token to the child process only.
+#
+# stdout/stderr pass through unchanged; the wrapper never handles values.
+# Fail-closed: nonzero exit, no token echo, no fallback to desktop mode.
+set -euo pipefail
+
+die() { echo "op-run: $*" >&2; exit "${2:-1}"; }
+
+PROFILE_DIR="${OP_RUN_PROFILE_DIR:-$HOME/.config/op-run/profiles.d}"
+
+usage() {
+	echo "usage: op-run [--check] [--profile <name>] [--envfile <file>] <command> [args...]" >&2
+	echo "       --profile <name>: load OP_SERVICE_ACCOUNT_TOKEN from" >&2
+	echo "                         $PROFILE_DIR/<name>.env (mode 0600)" >&2
+	echo "       --envfile <file>: op run --env-file=<file> before <command>" >&2
+}
+
+# ── flag parsing ─────────────────────────────────────────────────────────────
+envfile="" profile="" mode="run" check_token=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--check) check_token=1; shift ;;
+		--envfile) [ -n "${2:-}" ] || { usage; exit 1; }; envfile="$2"; shift 2 ;;
+		--profile) [ -n "${2:-}" ] || die "--profile needs a name" 1; profile="$2"; shift 2 ;;
+		--) shift; break ;;
+		-*) usage; exit 1 ;;
+		*) break ;;
+	esac
+done
+[ "$check_token" = "1" ] && mode="check"
+if [ "$mode" = "run" ]; then
+	[ $# -gt 0 ] || { usage; exit 1; }
+fi
+
+# ── 1. op binary present? ────────────────────────────────────────────────────
+command -v op >/dev/null 2>&1 || die "op CLI not found in PATH - install with bin/install-op.sh first" 3
+
+# ── 2. argument validation (before token work: a usage error is a usage error) ──
+# An empty-string first command counts as absent (op-read's convention).
+if [ "$mode" = "run" ]; then
+	if [ $# -eq 0 ] || { [ $# -eq 1 ] && [ -z "$1" ]; }; then { usage; exit 1; }; fi
+fi
+if [ -n "$envfile" ]; then
+	[ -r "$envfile" ] || die "envfile is not readable: $envfile" 7
+fi
+
+# ── 3. token: --profile file, else env, else *_CMD (never printed) ──────────
+token_source="environment"
+if [ -n "$profile" ]; then
+	case "$profile" in
+		*[!A-Za-z0-9._-]*) die "profile name may only hold letters, digits, dot, dash, underscore" 1 ;;
+	esac
+	pf="$PROFILE_DIR/$profile.env"
+	[ -r "$pf" ] || die "profile not found or not readable: $pf" 2
+	perms=$(stat -f '%Sp' "$pf" 2>/dev/null || stat -c '%a' "$pf" 2>/dev/null || echo "??")
+	case "$perms" in
+		-rw-------|-r--------) : ;;
+		*) die "profile file must be mode 0600 (is $perms): $pf" 2 ;;
+	esac
+	# shellcheck disable=SC1090
+	set -a; . "$pf"; set +a
+	token_source="profile $profile"
+elif [ -z "${OP_SERVICE_ACCOUNT_TOKEN:-}" ] && [ -n "${OP_SERVICE_ACCOUNT_TOKEN_CMD:-}" ]; then
+	OP_SERVICE_ACCOUNT_TOKEN="$(eval "$OP_SERVICE_ACCOUNT_TOKEN_CMD")"
+	export OP_SERVICE_ACCOUNT_TOKEN
+	token_source="OP_SERVICE_ACCOUNT_TOKEN_CMD"
+fi
+[ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ] || die "OP_SERVICE_ACCOUNT_TOKEN is not set (--profile <name> or the env var carries it)" 4
+
+case "${OP_SERVICE_ACCOUNT_TOKEN:-}" in
+	ops_*) : ;;
+	*) die "token does not start with ops_: pasted with an assignment prefix or wrong value is the usual cause" 5 ;;
+esac
+
+if [ "$mode" = "check" ]; then
+	"$(command -v op)" whoami --format json 2>/dev/null | grep -q '"user_type": *"SERVICE_ACCOUNT"\|"type": *"SERVICE_ACCOUNT"' \
+		|| die "token set but op does not authenticate as a service account (desktop integration overriding? unset OP_SERVICE_ACCOUNT_TOKEN leaks in the shell?)" 6
+	echo "op-run: token ok (source: $token_source); op authenticates as SERVICE_ACCOUNT"
+	exit 0
+fi
+
+# ── 3. exec the command, token scoped to the child only ────────────────────
+if [ -n "$envfile" ]; then
+	[ -r "$envfile" ] || die "envfile is not readable: $envfile" 7
+	exec op run --env-file="$envfile" -- "$@"
+fi
+exec "$@"

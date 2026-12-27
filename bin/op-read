@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# op-read — resolve 1Password secrets for cloud agents via a service account.
+# op-read, resolve 1Password secrets for cloud agents via a service account.
 #
 # Contract:
 #   OP_SERVICE_ACCOUNT_TOKEN  raw ops_... token (injected by the orchestrator;
@@ -14,7 +14,7 @@
 #   op-read --check                      # validate token + op presence, exit
 #
 # Timeout: `op read` gets OP_READ_TIMEOUT seconds (default 30) before it is
-# killed — one attempt, no retries (retrying a secret read on failure risks
+# killed, one attempt, no retries (retrying a secret read on failure risks
 # surfacing a stale value; a transient failure should be loud and visible).
 # stdout IS the secret (use --no-newline semantics; trailing newline stripped).
 # Diagnostics → stderr. Fail-closed: nonzero exit, secret never printed.
@@ -49,7 +49,7 @@ done
 if [ "$mode" != "check" ] && { [ $# -eq 0 ] || [ -z "${1:-}" ]; }; then usage; exit 1; fi
 
 # ── 1. op binary present? ────────────────────────────────────────────────────
-command -v op >/dev/null 2>&1 || die "op CLI not found in PATH — install with bin/install-op.sh first" 3
+command -v op >/dev/null 2>&1 || die "op CLI not found in PATH, install with bin/install-op.sh first" 3
 
 # ── 2. token present + shape-valid (service-account mode only) ──────────────
 # The single most common breakage (seen in production, 2026-09):
@@ -74,16 +74,16 @@ if [ -z "$token" ] && [ -n "${OP_SERVICE_ACCOUNT_TOKEN_CMD:-}" ]; then
 	token="$(eval "$OP_SERVICE_ACCOUNT_TOKEN_CMD" 2>/dev/null || true)"
 	token="${token%$'\n'}"
 fi
-[ -n "$token" ] || die "OP_SERVICE_ACCOUNT_TOKEN is not set (inject the raw ops_... token — no key= prefix, no whitespace; or set OP_SERVICE_ACCOUNT_TOKEN_CMD to a command that prints it)" 2
+[ -n "$token" ] || die "OP_SERVICE_ACCOUNT_TOKEN is not set (inject the raw ops_... token, no key= prefix, no whitespace; or set OP_SERVICE_ACCOUNT_TOKEN_CMD to a command that prints it)" 2
 
 if [[ "$token" == *"="* ]]; then
-	die "OP_SERVICE_ACCOUNT_TOKEN contains '=' — it looks like a pasted KEY=value line. Store ONLY the raw ops_... string." 2
+	die "OP_SERVICE_ACCOUNT_TOKEN contains '=', it looks like a pasted KEY=value line. Store ONLY the raw ops_... string." 2
 fi
 if [[ "$token" != ops_* ]]; then
-	die "OP_SERVICE_ACCOUNT_TOKEN does not start with ops_ — service-account tokens have the form ops_<version>/<type>/<uuid>" 2
+	die "OP_SERVICE_ACCOUNT_TOKEN does not start with ops_, service-account tokens have the form ops_<version>/<type>/<uuid>" 2
 fi
 if [[ "$token" =~ [[:space:]] ]]; then
-	die "OP_SERVICE_ACCOUNT_TOKEN contains whitespace — store ONLY the raw ops_... string" 2
+	die "OP_SERVICE_ACCOUNT_TOKEN contains whitespace, store ONLY the raw ops_... string" 2
 fi
 export OP_SERVICE_ACCOUNT_TOKEN="$token"
 fi  # end service-account-only block
@@ -91,9 +91,9 @@ fi  # end service-account-only block
 [ "$mode" = "check" ] && {
 	version="$(op --version 2>/dev/null)" || die "op present but --version failed" 3
 	if [ "$service_account_mode" = "1" ]; then
-		echo "op-read: ok — op ${version}, token shape valid (${#token} chars)" >&2
+		echo "op-read: ok, op ${version}, token shape valid (${#token} chars)" >&2
 	else
-		echo "op-read: ok — op ${version}, local (desktop) account mode" >&2
+		echo "op-read: ok, op ${version}, local (desktop) account mode" >&2
 	fi
 	exit 0
 }
@@ -119,35 +119,38 @@ case "$ref" in
 	op://*) ;;
 	*) die "ref must start with op:// (got: ${ref:0:12}…)" 1 ;;
 esac
-[ "${#ref}" -le 512 ] || die "ref exceeds 512 chars — refusing" 1
+[ "${#ref}" -le 512 ] || die "ref exceeds 512 chars, refusing" 1
 # Refs reach `op read` as ONE quoted argv element (no shell ever evaluates
 # them), so spaces in vault/item names are safe and common (1Password allows
 # them). Refuse only control characters and newlines, which could corrupt the
 # value or inject into downstream logs.
 if [[ "$ref" =~ [[:cntrl:]] ]]; then
-	die "ref contains a control character — refusing" 1
+	die "ref contains a control character, refusing" 1
 fi
 
 # ── 5. resolve at call time; nothing persisted ──────────────────────────────
-# (In --local mode no token is exported — op uses the desktop app's account.)
+# (In --local mode no token is exported, op uses the desktop app's account.)
 
 # Bounded read: timeout (default 30s, override with OP_READ_TIMEOUT), one
-# attempt, no retries — a failed secret read should be loud, not silently
+# attempt, no retries, a failed secret read should be loud, not silently
 # retried into a possible stale value. Timeout exits 6 (distinct from op's
 # own failure codes and from op-read's validation codes 1/2/3).
-# Requires GNU coreutils `timeout`; without it (e.g. a macOS dev host) the
-# read runs unbounded — image targets built via install-op.sh always have it.
+# Requires GNU coreutils `timeout` (exit 124 on timeout). Other shims that
+# happen to be named `timeout` (the omp/pi shell ships one as a builtin
+# that exits 0 where GNU prints 124) are treated as absent: the read runs
+# unbounded - image targets built via install-op.sh always have GNU
+# coreutils. Detected live, 2026-12-27.
 timeout_secs="${OP_READ_TIMEOUT:-30}"
 case "$timeout_secs" in
 	''|*[!0-9]*) die "OP_READ_TIMEOUT must be a positive integer (got: $timeout_secs)" 1 ;;
 esac
 
-if command -v timeout >/dev/null 2>&1; then
+if command -v timeout >/dev/null 2>&1 && timeout --version 2>/dev/null | grep -q "GNU coreutils"; then
 	set +e
 	timeout --kill-after=5s "$timeout_secs" op read --no-newline "$ref"
 	rc=$?
 	set -e
-	[ "$rc" = "124" ] && die "op-read: op read timed out after ${timeout_secs}s — set OP_READ_TIMEOUT to raise it, or check vault reachability" 6
+	[ "$rc" = "124" ] && die "op-read: op read timed out after ${timeout_secs}s, set OP_READ_TIMEOUT to raise it, or check vault reachability" 6
 	exit "$rc"
 else
 	# No GNU timeout on the host: run op directly (unbounded on dev hosts).

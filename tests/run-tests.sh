@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run-tests.sh — smoke tests for op-agent-access.
+# run-tests.sh, smoke tests for op-agent-access.
 #
 # No real 1Password account is needed.
 #   - Validation tests run against a tiny stub `op` on PATH: offline, fast,
@@ -21,7 +21,7 @@ t() { # t <name> <expected-exit> <command...>
 	local name="$1" want="$2"; shift 2
 	local out rc
 	out=$("$@" 2>&1); rc=$?
-	if [ "$rc" = "$want" ]; then ok "$name (exit $rc)"; else fail "$name — want exit $want, got $rc: ${out:0:200}"; fi
+	if [ "$rc" = "$want" ]; then ok "$name (exit $rc)"; else fail "$name, want exit $want, got $rc: ${out:0:200}"; fi
 }
 
 # ── stub `op` for validation tests (offline; no real binary needed) ──────────
@@ -72,7 +72,7 @@ t "cmd resolver empty output exits 2"  2 \
 	"$here/bin/op-read" --check
 
 echo "── op-read: token delivery to op (regression: exec env) ──"
-# The resolver-supplied token must be EXPORTED so `exec op` inherits it —
+# The resolver-supplied token must be EXPORTED so `exec op` inherits it,
 # a plain shell variable is invisible to the exec'd process.
 : > "$INVOKED_LOG"
 read_out="$(env -u OP_SERVICE_ACCOUNT_TOKEN \
@@ -103,32 +103,61 @@ t "OP_READ_TIMEOUT non-numeric exits 1" 1 \
 t "OP_READ_TIMEOUT empty = default, read succeeds" 0 \
 	env OP_SERVICE_ACCOUNT_TOKEN="$GOOD_TOKEN" OP_READ_TIMEOUT="" \
 	"$here/bin/op-read" --print "$GOODREF"
-if command -v timeout >/dev/null 2>&1; then
+if command -v timeout >/dev/null 2>&1 && timeout --version 2>/dev/null | grep -q "GNU coreutils"; then
 	# A 1s timeout against a stub that sleeps 3s must be killed (exit 6 = mapped timeout).
 	stub_slow="$(mktemp -d)"
-	cat > "$stub_slow/op" <<'EOF'
-#!/usr/bin/env bash
-sleep 3
-EOF
+	printf '#!/usr/bin/env bash\nsleep 3\n' > "$stub_slow/op"
 	chmod +x "$stub_slow/op"
 	slow_out="$(env PATH="$stub_slow:$PATH" OP_SERVICE_ACCOUNT_TOKEN="$GOOD_TOKEN" OP_READ_TIMEOUT="1" \
 		"$here/bin/op-read" --print "$GOODREF" 2>&1)"; rc_slow=$?
 	[ "$rc_slow" = "6" ] && ok "1s timeout against slow op exits 6 (mapped timeout)" \
 		|| fail "slow op should map to exit 6, got rc=$rc_slow: ${slow_out:0:120}"
 else
-	echo "  ⏭ GNU timeout absent; timeout mapping test skipped"
+	echo "  ⏭ no GNU coreutils timeout on PATH (shell builtin shims count as absent); test skipped"
 fi
-
 echo "── op-read: ref validation ──"
 t "check still passes with ref env set"   0 env OP_SERVICE_ACCOUNT_TOKEN="$GOOD_TOKEN" MYREF="$GOODREF" "$here/bin/op-read" --check
 # Space-containing vault name: must pass validation (refs go to op as one
 # quoted argument; no shell evaluation) and reach op for the actual read.
 spaced_out="$(env OP_SERVICE_ACCOUNT_TOKEN="$GOOD_TOKEN" SPACED="op://My Vault/<item-id>/password" "$here/bin/op-read" SPACED 2>&1)"; rc=$?
 if echo "$spaced_out" | grep -qi "metacharacter"; then
-	fail "space-containing ref rejected by metachar check — should pass validation"
+	fail "space-containing ref rejected by metachar check, should pass validation"
 else
 	ok "space-containing ref passes validation and reaches op (rc=$rc)"
 fi
+
+echo "── op-run: argument + token validation ──"
+OPRUN="$here/bin/op-run"
+t "op-run: no command exits 1"       1 env -u OP_SERVICE_ACCOUNT_TOKEN "$OPRUN" ""
+t "op-run: bad token prefix exits 5" 5 env OP_SERVICE_ACCOUNT_TOKEN="sk-live-bad" "$OPRUN" true
+t "op-run: KEY=VALUE pasted exits 5" 5 env OP_SERVICE_ACCOUNT_TOKEN="OP_SERVICE_ACCOUNT_TOKEN=ops_v2/x" "$OPRUN" true
+t "op-run: no token anywhere exits 4" 4 env -u OP_SERVICE_ACCOUNT_TOKEN -u OP_SERVICE_ACCOUNT_TOKEN_CMD "$OPRUN" true
+t "op-run: --envfile without file name exits 1" 1 env OP_SERVICE_ACCOUNT_TOKEN="$GOOD_TOKEN" "$OPRUN" --envfile
+# token from *_CMD: stub op records the env, so success proves the token reached the child
+t "op-run: token via *_CMD reaches op" 0 \
+	env -u OP_SERVICE_ACCOUNT_TOKEN \
+	OP_SERVICE_ACCOUNT_TOKEN_CMD="printf '$GOOD_TOKEN'" \
+	"$OPRUN" op --version
+
+echo "── op-run: profiles ──"
+prof_dir="$(mktemp -d)"
+# a profile with a token
+printf 'OP_SERVICE_ACCOUNT_TOKEN=%s\n' "$GOOD_TOKEN" > "$prof_dir/good.env" && chmod 600 "$prof_dir/good.env"
+t "op-run: --profile loads the token (mode 0600)" 0 \
+	env -u OP_SERVICE_ACCOUNT_TOKEN OP_RUN_PROFILE_DIR="$prof_dir" "$OPRUN" --profile good op --version
+# wrong perms
+printf 'OP_SERVICE_ACCOUNT_TOKEN=%s\n' "$GOOD_TOKEN" > "$prof_dir/loose.env" && chmod 644 "$prof_dir/loose.env"
+t "op-run: profile file not 0600 exits 2" 2 \
+	env -u OP_SERVICE_ACCOUNT_TOKEN OP_RUN_PROFILE_DIR="$prof_dir" "$OPRUN" --profile loose true
+# bad profile name
+t "op-run: profile name with a slash exits 1" 1 \
+	env OP_RUN_PROFILE_DIR="$prof_dir" "$OPRUN" --profile "a/b" true
+t "op-run: unknown profile exits 2" 2 \
+	env OP_RUN_PROFILE_DIR="$prof_dir" "$OPRUN" --profile nosuch true
+# profile overriding precedence: env token present but profile asked
+t "op-run: --profile wins over the ambient env token" 0 \
+	env OP_SERVICE_ACCOUNT_TOKEN="$GOOD_TOKEN" OP_RUN_PROFILE_DIR="$prof_dir" "$OPRUN" --profile good op --version
+rm -rf "$prof_dir"
 
 echo
 if [ "$failures" -eq 0 ]; then
@@ -189,7 +218,7 @@ echo "── install-op.sh: sha256 mismatch refused ──"
 if command -v gpg >/dev/null 2>&1; then
 	# With gpg working, signature verification succeeds and the pin is moot
 	# (the pin is the fail-closed override for gpg-less environments only).
-	ok "skipped: gpg present — signature path wins, pin is gpg-less override only"
+	ok "skipped: gpg present, signature path wins, pin is gpg-less override only"
 else
 	tmp_bad="$(mktemp -d)/bin"; mkdir -p "$tmp_bad"
 	"$here/bin/install-op.sh" --prefix "$tmp_bad" --version 2.39.0 \

@@ -3,6 +3,34 @@
 All notable changes to this project are documented in this file.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions are MAJOR.MINOR.PATCH.
 
+## [1.6.0] (2026-12-27)
+
+### Added
+
+- **`bin/op-run`**: run any command under service-account mode with zero
+  authorization prompts. Token sources, in precedence order: the ambient
+  `OP_SERVICE_ACCOUNT_TOKEN`, the `OP_SERVICE_ACCOUNT_TOKEN_CMD` resolver
+  (same as op-read), or `--profile <name>`, a mode-0600 file under
+  `~/.config/op-run/profiles.d/` (name-checked, perms-checked) so one host
+  can hold several audited identities and pick one per command line
+  without leaking any of them into the calling shell (`set -a; source` in
+  a persistent session exports the token to every later command: seen
+  live). `--envfile <file>` resolves an `op://`-reference env file first
+  (same shape as op run). `--check` validates the token shape and that op
+  authenticates as a service account.
+- Live on this host with profile `omarchy-agent` (FinOps-Ops +
+  Omarchy-Dev): full copy check + stack env resolution with zero prompts.
+
+### Fixed
+
+- **op-read's bounded read no longer trusts a pretender `timeout`.** The
+  omp/pi shell ships a `timeout` builtin whose semantics differ from GNU
+  coreutils (kills on expiry but exits 0, not 124): op-read ran unbounded
+  reads through it and reported success. The timeout path now requires
+  the binary to identify as GNU coreutils; everything else is treated as
+  absent (documented unbounded behavior on dev hosts; installer-built
+  images always carry GNU coreutils). Detected live on this host.
+
 ## [1.5.0] (2026-12-27)
 
 ### Changed
