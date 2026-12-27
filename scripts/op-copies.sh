@@ -145,7 +145,14 @@ check_one() { # <copy id> <vault>
     return 1
   fi
   if ! op item get "$primary" --vault "$src" --format json >/dev/null 2>&1; then
-    echo "PRIMARY MISSING: $title ($copy) points to $primary in $src"
+    # A service account cannot read built-in vaults (Personal, Employee,
+    # Private): a copy of a Personal-primary shows as "missing" in SA mode
+    # even when the primary is alive. Name both causes in the message.
+    if [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
+      echo "PRIMARY UNREADABLE HERE: $title ($copy) points to $primary in $src, which this service account cannot open. Verify it with desktop mode (no OP_SERVICE_ACCOUNT_TOKEN)."
+    else
+      echo "PRIMARY MISSING: $title ($copy) points to $primary in $src"
+    fi
     return 1
   fi
   if [ "$(item_hash "$copy" "$vault")" = "$(item_hash "$primary" "$src")" ]; then
@@ -474,7 +481,12 @@ cmd_resync() {
   primary=$(printf '%s' "$meta" | cut -f2)
   src=$(printf '%s' "$meta" | cut -f3)
   [ -n "$primary" ] && [ -n "$src" ] || die "$title has no primary_id or primary_vault, so it cannot be re-synced"
-  op item get "$primary" --vault "$src" --format json >/dev/null 2>&1 || die "the primary $primary is not in $src"
+  if ! op item get "$primary" --vault "$src" --format json >/dev/null 2>&1; then
+    if [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
+      die "the primary $primary is not readable from this vault: with a service account, Personal primaries cannot be opened (desktop mode required). Re-run resync in desktop mode."
+    fi
+    die "the primary $primary is not in $src"
+  fi
 
   echo "Primary: $primary in $src. The copy $title ($copy) will be updated in place."
   echo "Its item ID is kept, so op:// refs pointing at it keep working."
@@ -668,11 +680,37 @@ cmd_mark() {
   echo "Still by hand: paste the primary's private link into the copy's $SYNC_SECTION section as primary_link."
 }
 
+# Read-only. Reports which identity op is running as and what it can open:
+# USER (desktop pairing, prompts per vault), SERVICE_ACCOUNT (no prompts),
+# and the vault list the identity can actually read. Exists so agents and
+# operators can tell "the copy's primary is unreadable" apart from "the
+# primary is gone" before running check/resync.
+cmd_identity() {
+  need_tools
+  echo "op version: $(op --version)"
+  if [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
+    echo "identity: service account (OP_SERVICE_ACCOUNT_TOKEN set; no desktop prompts)"
+  else
+    echo "identity: desktop user (pairing with the 1Password app; may prompt per vault)"
+  fi
+  local whoami
+  whoami=$(op whoami --format json 2>/dev/null | jq -r '.type // .user_type // empty') || whoami=""
+  [ -n "$whoami" ] && echo "op whoami type: $whoami"
+  echo "reachable vaults (this identity can open):"
+  op vault list --format json 2>/dev/null | jq -r '.[] | "  \(.name)  (\(.id))"'
+  if [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
+    echo "note: a service account cannot open built-in vaults (Personal, Employee, Private)."
+    echo "Copies of Personal primaries will show PRIMARY UNREADABLE HERE."
+    echo "Verify those with desktop mode, or grant the SA access in the dashboard."
+  fi
+}
+
 main() {
   local cmd="${1:-}"
   [ $# -gt 0 ] && shift
   case "$cmd" in
     doctor) cmd_doctor "$@" ;;
+    identity) cmd_identity "$@" ;;
     list) cmd_list "$@" ;;
     check) cmd_check "$@" ;;
     scan) cmd_scan "$@" ;;

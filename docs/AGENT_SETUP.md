@@ -29,6 +29,34 @@ the `read_items`-scoped **service-account** path (the rest of this document).
 
 ---
 
+## Which identity am I running as (and what can it open)?
+
+`op` has two auth modes with different reach, and confusing them causes
+false "missing item"/"missing vault" errors:
+
+| | Desktop user | Service account |
+|---|---|---|
+| Auth | pairing with the 1Password app ("Allow <app> CLI access"; may prompt per vault after a relock) | `OP_SERVICE_ACCOUNT_TOKEN=ops_…` in the environment; zero prompts |
+| Can open | every vault the signed-in user can, including built-in `Personal` | only the vaults granted to that SA in the dashboard; **never** built-in vaults |
+| Typical use | operator work: creating vaults, minting keys, verifying copy primaries | agent runtime: resolving refs, `op-copies check` on agent vaults |
+
+Probe either mode with `op-copies.sh identity`: it prints the mode, the
+identity type from `op whoami`, and the reachable vault list. Two
+operational rules follow from this:
+
+1. A **user** identity and the copy primaries live in `Personal`: only a
+   desktop identity can verify or resync those. A service account will
+   report `PRIMARY UNREADABLE HERE` (not `PRIMARY MISSING`; both tools
+   distinguish the cases), meaning "cannot open", not "does not exist".
+2. **One SA per reach.** A scoped SA (`omarchy-agent`: FinOps-Ops +
+   Omarchy-Dev) resolves the agent-vault side; a broad SA (e.g.
+   `daedalus`, which also reaches `Personal`) can verify primaries.
+   Whichever runs `op-copies copy/resync`, its identity needs to open BOTH
+   vaults in the pair; grant it in 1Password.com → Developer → Service
+   Accounts, or run the pairing steps in desktop mode.
+
+---
+
 ## The model
 
 ```

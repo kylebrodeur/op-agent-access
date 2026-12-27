@@ -182,3 +182,10 @@ expect "doctor surfaces op's own error" '[ $rc -ne 0 ] && [[ "$out" == *"couldn"
 # ── hygiene ──
 expect "no secret value appears in any output" '! grep -q -e "$SECRET" -e "test-value-rotated-2" -e "WALLETWALLET" -e "test-value-mismatch-3" -e "test-value-mismatch-4" -e "test-value-old-5" -e "test-value-new-6" "$LOG"'
 echo; if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
+
+# ── identity: mode + scope are distinguishable (desktop / SA) ──
+out=$(run identity);              expect "desktop identity says desktop" '[[ "$out" == *"identity: desktop user"* ]]'
+expect "desktop identity lists reachable vaults" '[[ "$out" == *"agent-desk"* ]]'
+out=$(run env OP_SERVICE_ACCOUNT_TOKEN=ops_fake_sa identity 2>/dev/null || env OP_SERVICE_ACCOUNT_TOKEN=ops_fake_sa "$SCRIPT" identity)
+expect "SA identity says service account" '[[ "$out" == *"identity: service account"* ]]'
+expect "SA identity warns about built-in vaults" '[[ "$out" == *"cannot open built-in vaults"* ]]'

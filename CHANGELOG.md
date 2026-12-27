@@ -3,6 +3,27 @@
 All notable changes to this project are documented in this file.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions are MAJOR.MINOR.PATCH.
 
+## [1.4.0] (2026-12-26)
+
+### Added
+
+- **`op-copies.sh identity`**: read-only report of which identity op is
+  running as (desktop user vs service account), the identity type from
+  `op whoami`, and the reachable vault list. Exists so agents can tell
+  "the copy's primary is unreadable (SA scope)" apart from "the primary
+  is gone" before running check/resync.
+- Service-account-aware diagnostics: `check` and `resync` now say
+  `PRIMARY UNREADABLE HERE` (SA cannot open a built-in vault) instead of
+  `PRIMARY MISSING` when `OP_SERVICE_ACCOUNT_TOKEN` is set, with the
+  desktop-mode remedy in the message.
+- `AGENT_SETUP.md`: a "Which identity am I running as" section with the
+  desktop/SA comparison table and the one-SA-per-reach rule.
+
+### Tests
+
+- identity fixtures: desktop mode reports desktop + reachable vaults;
+  SA mode reports the SA line and the built-in-vault warning.
+
 ## [1.3.0] (2026-12-26)
 
 ### Changed
