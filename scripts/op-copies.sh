@@ -145,9 +145,9 @@ check_one() { # <copy id> <vault>
     return 1
   fi
   if ! op item get "$primary" --vault "$src" --format json >/dev/null 2>&1; then
-    # A service account cannot read built-in vaults (Personal, Employee,
-    # Private): a copy of a Personal-primary shows as "missing" in SA mode
-    # even when the primary is alive. Name both causes in the message.
+    # A service account cannot read the built-in Employee, Private and default
+    # Shared vaults (platform limit); primaries there show as "missing" in SA
+    # mode even when alive. Name both causes in the message.
     if [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
       echo "PRIMARY UNREADABLE HERE: $title ($copy) points to $primary in $src, which this service account cannot open. Verify it with desktop mode (no OP_SERVICE_ACCOUNT_TOKEN)."
     else
@@ -699,9 +699,11 @@ cmd_identity() {
   echo "reachable vaults (this identity can open):"
   op vault list --format json 2>/dev/null | jq -r '.[] | "  \(.name)  (\(.id))"'
   if [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
-    echo "note: a service account cannot open built-in vaults (Personal, Employee, Private)."
-    echo "Copies of Personal primaries will show PRIMARY UNREADABLE HERE."
-    echo "Verify those with desktop mode, or grant the SA access in the dashboard."
+    echo "note: a service account cannot open the built-in Employee, Private and"
+    echo "default Shared vaults: platform limit, not a setting. The account's"
+    echo "built-in Personal vault CAN be granted at SA creation (works in practice"
+    echo "though 1Password's docs list it as unsupported). Copies of primaries in"
+    echo "blocked vaults will show PRIMARY UNREADABLE HERE; verify with desktop mode."
   fi
 }
 

@@ -188,4 +188,4 @@ out=$(run identity);              expect "desktop identity says desktop" '[[ "$o
 expect "desktop identity lists reachable vaults" '[[ "$out" == *"agent-desk"* ]]'
 out=$(run env OP_SERVICE_ACCOUNT_TOKEN=ops_fake_sa identity 2>/dev/null || env OP_SERVICE_ACCOUNT_TOKEN=ops_fake_sa "$SCRIPT" identity)
 expect "SA identity says service account" '[[ "$out" == *"identity: service account"* ]]'
-expect "SA identity warns about built-in vaults" '[[ "$out" == *"cannot open built-in vaults"* ]]'
+expect "SA identity warns about blocked built-in vaults" '[[ "$out" == *"cannot open the built-in Employee, Private and"* ]]'

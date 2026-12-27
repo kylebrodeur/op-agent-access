@@ -3,6 +3,22 @@
 All notable changes to this project are documented in this file.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions are MAJOR.MINOR.PATCH.
 
+## [1.4.1] (2026-12-26)
+
+### Fixed
+
+- **Corrected the service-account vault-reach claims.** Live testing plus
+  1Password's docs ([limitations](https://www.1password.dev/service-accounts/get-started#limitations)):
+  the account's built-in `Personal` vault **can** be granted at SA creation
+  (contradicting the docs' own limitation list; treat as a bonus, not
+  load-bearing), while `Employee`, `Private` and the default `Shared` vault
+  are hard-blocked by the platform, not a team setting. The earlier
+  "service accounts cannot open built-in vaults" wording in `identity`,
+  `check` and `AGENT_SETUP.md` said Personal alongside the blocked set;
+  every place now separates the two.
+- `AGENT_SETUP.md` notes the blocked-vault workflow: an operator copies any
+  needed Employee/Shared value into a created vault; agents read it there.
+
 ## [1.4.0] (2026-12-26)
 
 ### Added

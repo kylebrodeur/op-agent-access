@@ -37,7 +37,7 @@ false "missing item"/"missing vault" errors:
 | | Desktop user | Service account |
 |---|---|---|
 | Auth | pairing with the 1Password app ("Allow <app> CLI access"; may prompt per vault after a relock) | `OP_SERVICE_ACCOUNT_TOKEN=ops_…` in the environment; zero prompts |
-| Can open | every vault the signed-in user can, including built-in `Personal` | only the vaults granted to that SA in the dashboard; **never** built-in vaults |
+| Can open | every vault the signed-in user can, including built-in `Personal` | only the vaults granted to that SA at creation: created vaults, plus the account's `Personal` vault (works in practice; 1Password's docs list it as unsupported, so treat it as a bonus, never load-bearing). `Employee`, `Private` and the default `Shared` vault are **hard-blocked by the platform, not a setting** ([docs](https://www.1password.dev/service-accounts/get-started#limitations)); the CLI error labels them "Private/Personal" and "Team/Shared" |
 | Typical use | operator work: creating vaults, minting keys, verifying copy primaries | agent runtime: resolving refs, `op-copies check` on agent vaults |
 
 Probe either mode with `op-copies.sh identity`: it prints the mode, the
